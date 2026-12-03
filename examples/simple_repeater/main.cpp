@@ -147,6 +147,25 @@ void setup() {
   board.onBootComplete();
 }
 
+// Local USB enrollment. Keep this out of the shared radio/Ethernet CLI.
+static bool handleEnrollmentCommand(const char* line, char* reply, size_t size) {
+  static constexpr char command_prefix[] = "mqtt enroll ";
+  static constexpr char domain[] = "UKMesh MQTT enrollment v1:";
+  if (strncmp(line, command_prefix, sizeof(command_prefix) - 1) != 0) return false;
+  const char* digest = line + sizeof(command_prefix) - 1;
+  if (strlen(digest) != 64 || strspn(digest, "0123456789abcdef") != 64 || size < 129) {
+    snprintf(reply, size, "Err - expected 64 lowercase hex digits");
+    return true;
+  }
+  uint8_t message[sizeof(domain) - 1 + 64];
+  memcpy(message, domain, sizeof(domain) - 1);
+  memcpy(message + sizeof(domain) - 1, digest, 64);
+  uint8_t signature[64];
+  the_mesh.self_id.sign(signature, message, sizeof(message));
+  mesh::Utils::toHex(reply, signature, sizeof(signature));
+  return true;
+}
+
 void loop() {
   // Handle Serial CLI
   while (Serial.available() && !command.lineReady()) {
@@ -163,13 +182,12 @@ void loop() {
     Serial.print('\n');
     char reply[160];
     reply[0] = 0;
+    if (!handleEnrollmentCommand(command.data(), reply, sizeof(reply))) {
 #ifdef ETHERNET_ENABLED
-    if (!ethernet_handle_command(command.data(), reply)) {
-      the_mesh.handleCommand(0, command.data(), reply, sizeof(reply));
-    }
-#else
-    the_mesh.handleCommand(0, command.data(), reply, sizeof(reply));  // NOTE: there is no sender_timestamp via serial!
+      if (!ethernet_handle_command(command.data(), reply))
 #endif
+        the_mesh.handleCommand(0, command.data(), reply, sizeof(reply));
+    }
     if (reply[0]) {
       Serial.print("  -> "); Serial.println(reply);
     }
